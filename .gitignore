@@ -26,3 +26,8 @@ out/
 
 # macOS
 .DS_Store
+
+
+#scripts
+scripts/
+
