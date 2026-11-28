@@ -31,3 +31,6 @@ out/
 #scripts
 scripts/
 
+# RSA Keys
+keys/
+*.pem
