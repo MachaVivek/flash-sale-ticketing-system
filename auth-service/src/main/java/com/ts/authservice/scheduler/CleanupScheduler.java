@@ -9,6 +9,7 @@ import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import com.ts.authservice.repository.OutboxEventRepository;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -22,10 +23,12 @@ public class CleanupScheduler {
     private static final Duration UNVERIFIED_USER_RETENTION = Duration.ofDays(7);
     private static final Duration REFRESH_TOKEN_RETENTION = Duration.ofDays(30);
     private static final Duration VERIFICATION_TOKEN_RETENTION = Duration.ofDays(7);
+    private static final Duration PUBLISHED_OUTBOX_RETENTION = Duration.ofDays(1);
 
     private final UserRepository userRepository;
     private final RefreshTokenRepository refreshTokenRepository;
     private final VerificationTokenRepository verificationTokenRepository;
+    private final OutboxEventRepository outboxEventRepository;
     private final Clock clock;
 
     @Scheduled(cron = "0 0 2 * * *", zone = "UTC")
@@ -53,5 +56,14 @@ public class CleanupScheduler {
         Instant cutoff = clock.instant().minus(VERIFICATION_TOKEN_RETENTION);
         int deleted = verificationTokenRepository.deleteExpiredBefore(cutoff);
         log.info("Cleanup job [cleanupExpiredVerificationTokens]: deleted {} verification tokens expired before {}", deleted, cutoff);
+    }
+
+    @Scheduled(cron = "0 45 2 * * *", zone = "UTC")
+    @SchedulerLock(name = "cleanupPublishedOutboxEvents", lockAtLeastFor = "PT1M", lockAtMostFor = "PT10M")
+    @Transactional
+    public void cleanupPublishedOutboxEvents() {
+        Instant cutoff = clock.instant().minus(PUBLISHED_OUTBOX_RETENTION);
+        int deleted = outboxEventRepository.deletePublishedBefore(cutoff);
+        log.info("Cleanup job [cleanupPublishedOutboxEvents]: deleted {} published outbox events before {}", deleted, cutoff);
     }
 }
