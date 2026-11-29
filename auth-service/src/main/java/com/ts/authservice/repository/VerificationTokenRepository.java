@@ -40,4 +40,8 @@ public interface VerificationTokenRepository extends JpaRepository<VerificationT
     int markUsedIfActive(@Param("id") UUID id, @Param("now") Instant now);
 
     long countByUserIdAndPurposeAndCreatedAtAfter(UUID userId, TokenPurpose purpose, Instant after);
+
+    @Modifying
+    @Query("delete from VerificationToken vt where vt.expiresAt < :cutoff")
+    int deleteExpiredBefore(@Param("cutoff") Instant cutoff);
 }

@@ -37,6 +37,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import com.ts.authservice.service.TokenRevocationService;
+import com.ts.authservice.security.LoginLockoutService;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -69,6 +70,7 @@ public class AuthServiceImpl implements AuthService {
     private final JwtProperties jwtProperties;
     private final Clock clock;
     private final TokenRevocationService tokenRevocationService;
+    private final LoginLockoutService loginLockoutService;
 
     @Override
     @Transactional
@@ -170,11 +172,15 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional
     public AuthTokensResult login(LoginRequest request) {
-        Optional<User> userOpt = userRepository.findByEmailLower(request.email().trim());
+        String normalizedEmail = request.email().trim().toLowerCase();
+        loginLockoutService.checkNotLocked(normalizedEmail);
+
+        Optional<User> userOpt = userRepository.findByEmailLower(normalizedEmail);
         String hashToCheck = userOpt.map(User::getPasswordHash).orElse(DUMMY_PASSWORD_HASH);
         boolean passwordMatches = passwordEncoder.matches(request.password(), hashToCheck);
 
         if (userOpt.isEmpty() || !passwordMatches) {
+            loginLockoutService.recordFailure(normalizedEmail);
             throw new InvalidCredentialsException();
         }
 
@@ -185,6 +191,8 @@ public class AuthServiceImpl implements AuthService {
         if (!user.isEmailVerified()) {
             throw new EmailNotVerifiedException();
         }
+
+        loginLockoutService.clearFailures(normalizedEmail);
 
         String accessToken = tokenService.createAccessToken(user);
         String rawRefreshToken = issueRefreshToken(user, UUID.randomUUID());

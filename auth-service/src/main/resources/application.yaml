@@ -39,3 +39,6 @@ app:
     public-key-path: ${JWT_PUBLIC_KEY_PATH:file:keys/public.pem}
     access-token-ttl: ${JWT_ACCESS_TOKEN_TTL:15m}
     refresh-token-ttl: ${JWT_REFRESH_TOKEN_TTL:7d}
+  admin:
+    email: ${ADMIN_EMAIL:}
+    password: ${ADMIN_PASSWORD:}
