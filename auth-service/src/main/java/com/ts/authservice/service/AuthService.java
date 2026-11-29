@@ -7,6 +7,9 @@ import com.ts.authservice.dto.request.VerifyEmailRequest;
 import com.ts.authservice.dto.response.AuthTokensResult;
 import com.ts.authservice.dto.response.MessageResponse;
 
+import java.time.Instant;
+import java.util.UUID;
+
 public interface AuthService {
     MessageResponse register(RegisterRequest request);
 
@@ -17,4 +20,8 @@ public interface AuthService {
     AuthTokensResult login(LoginRequest request);
 
     AuthTokensResult refresh(String rawRefreshToken);
+
+    void logout(UUID userId, String jti, Instant accessTokenExpiresAt, String rawRefreshToken);
+
+    void logoutAll(UUID userId);
 }

@@ -36,6 +36,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import com.ts.authservice.service.TokenRevocationService;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -67,6 +68,7 @@ public class AuthServiceImpl implements AuthService {
     private final UserMapper userMapper;
     private final JwtProperties jwtProperties;
     private final Clock clock;
+    private final TokenRevocationService tokenRevocationService;
 
     @Override
     @Transactional
@@ -235,6 +237,27 @@ public class AuthServiceImpl implements AuthService {
                 userMapper.toResponse(user)
         );
         return new AuthTokensResult(response, newRawRefreshToken);
+    }
+
+    @Override
+    @Transactional
+    public void logout(UUID userId, String jti, Instant accessTokenExpiresAt, String rawRefreshToken) {
+        if (rawRefreshToken != null && !rawRefreshToken.isBlank()) {
+            String tokenHash = tokenHasher.hash(rawRefreshToken);
+            refreshTokenRepository.findByTokenHashForUpdate(tokenHash).ifPresent(token -> {
+                if (token.getUser().getId().equals(userId) && token.getRevokedAt() == null) {
+                    token.setRevokedAt(clock.instant());
+                    refreshTokenRepository.save(token);
+                }
+            });
+        }
+        tokenRevocationService.revokeAccessToken(jti, accessTokenExpiresAt);
+    }
+
+    @Override
+    @Transactional
+    public void logoutAll(UUID userId) {
+        tokenRevocationService.revokeAllForUser(userId);
     }
 
     private void issueVerificationToken(User user) {

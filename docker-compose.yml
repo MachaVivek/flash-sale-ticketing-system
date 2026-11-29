@@ -64,6 +64,15 @@ services:
       postgres:
         condition: service_healthy
 
+  redisinsight:
+    image: redis/redisinsight:latest
+    container_name: ticketing-redisinsight
+    ports:
+      - "8086:5540"
+    depends_on:
+      redis:
+        condition: service_healthy
+
   # --- Microservices ---
   api-gateway:
     build: ./api-gateway
