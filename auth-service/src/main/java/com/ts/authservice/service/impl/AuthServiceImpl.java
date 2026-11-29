@@ -1,24 +1,37 @@
 package com.ts.authservice.service.impl;
 
+import com.ts.authservice.config.JwtProperties;
+import com.ts.authservice.dto.request.LoginRequest;
 import com.ts.authservice.dto.request.RegisterRequest;
 import com.ts.authservice.dto.request.ResendVerificationRequest;
 import com.ts.authservice.dto.request.VerifyEmailRequest;
+import com.ts.authservice.dto.response.AuthTokensResult;
+import com.ts.authservice.dto.response.LoginResponse;
 import com.ts.authservice.dto.response.MessageResponse;
+import com.ts.authservice.entity.RefreshToken;
 import com.ts.authservice.entity.Role;
 import com.ts.authservice.entity.TokenPurpose;
 import com.ts.authservice.entity.User;
 import com.ts.authservice.entity.UserStatus;
 import com.ts.authservice.entity.VerificationToken;
 import com.ts.authservice.exception.EmailAlreadyRegisteredException;
+import com.ts.authservice.exception.EmailNotVerifiedException;
+import com.ts.authservice.exception.InvalidCredentialsException;
 import com.ts.authservice.exception.InvalidOrExpiredTokenException;
 import com.ts.authservice.exception.RateLimitedException;
+import com.ts.authservice.exception.UnauthorizedException;
+import com.ts.authservice.exception.UserBlockedException;
+import com.ts.authservice.mapper.UserMapper;
 import com.ts.authservice.outbox.OutboxWriter;
+import com.ts.authservice.repository.RefreshTokenRepository;
 import com.ts.authservice.repository.UserRepository;
 import com.ts.authservice.repository.VerificationTokenRepository;
 import com.ts.authservice.service.AuthService;
+import com.ts.authservice.service.TokenService;
 import com.ts.authservice.util.SecureTokenGenerator;
 import com.ts.authservice.util.TokenHasher;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -28,7 +41,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.UUID;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class AuthServiceImpl implements AuthService {
@@ -38,13 +53,19 @@ public class AuthServiceImpl implements AuthService {
     private static final int RESEND_DAILY_LIMIT = 5;
     private static final String RESEND_GENERIC_MESSAGE =
             "If an unverified account exists for that email, a verification link has been sent.";
+    private static final String DUMMY_PASSWORD_HASH =
+            "$2a$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW";
 
     private final UserRepository userRepository;
     private final VerificationTokenRepository verificationTokenRepository;
+    private final RefreshTokenRepository refreshTokenRepository;
     private final PasswordEncoder passwordEncoder;
     private final SecureTokenGenerator secureTokenGenerator;
     private final TokenHasher tokenHasher;
     private final OutboxWriter outboxWriter;
+    private final TokenService tokenService;
+    private final UserMapper userMapper;
+    private final JwtProperties jwtProperties;
     private final Clock clock;
 
     @Override
@@ -144,6 +165,78 @@ public class AuthServiceImpl implements AuthService {
         return new MessageResponse(RESEND_GENERIC_MESSAGE);
     }
 
+    @Override
+    @Transactional
+    public AuthTokensResult login(LoginRequest request) {
+        Optional<User> userOpt = userRepository.findByEmailLower(request.email().trim());
+        String hashToCheck = userOpt.map(User::getPasswordHash).orElse(DUMMY_PASSWORD_HASH);
+        boolean passwordMatches = passwordEncoder.matches(request.password(), hashToCheck);
+
+        if (userOpt.isEmpty() || !passwordMatches) {
+            throw new InvalidCredentialsException();
+        }
+
+        User user = userOpt.get();
+        if (user.isBlocked()) {
+            throw new UserBlockedException();
+        }
+        if (!user.isEmailVerified()) {
+            throw new EmailNotVerifiedException();
+        }
+
+        String accessToken = tokenService.createAccessToken(user);
+        String rawRefreshToken = issueRefreshToken(user, UUID.randomUUID());
+
+        LoginResponse response = new LoginResponse(
+                accessToken,
+                jwtProperties.accessTokenTtl().toSeconds(),
+                userMapper.toResponse(user)
+        );
+        return new AuthTokensResult(response, rawRefreshToken);
+    }
+
+    @Override
+    @Transactional(noRollbackFor = UnauthorizedException.class)
+    public AuthTokensResult refresh(String rawRefreshToken) {
+        if (rawRefreshToken == null || rawRefreshToken.isBlank()) {
+            throw new UnauthorizedException("Refresh token is missing.");
+        }
+
+        String tokenHash = tokenHasher.hash(rawRefreshToken.trim());
+        RefreshToken existing = refreshTokenRepository.findByTokenHashForUpdate(tokenHash)
+                .orElseThrow(() -> new UnauthorizedException("Invalid refresh token."));
+
+        Instant now = clock.instant();
+        if (existing.getRevokedAt() != null) {
+            log.warn("Refresh token reuse detected for user {} (family {})",
+                    existing.getUser().getId(), existing.getFamilyId());
+            refreshTokenRepository.revokeFamily(existing.getFamilyId(), now);
+            throw new UnauthorizedException("Refresh token reuse detected.");
+        }
+
+        if (!existing.getExpiresAt().isAfter(now)) {
+            throw new UnauthorizedException("Refresh token has expired.");
+        }
+
+        User user = existing.getUser();
+        if (user.isBlocked()) {
+            throw new UnauthorizedException("Account is blocked.");
+        }
+
+        existing.setRevokedAt(now);
+        refreshTokenRepository.save(existing);
+
+        String newRawRefreshToken = issueRefreshToken(user, existing.getFamilyId());
+        String accessToken = tokenService.createAccessToken(user);
+
+        LoginResponse response = new LoginResponse(
+                accessToken,
+                jwtProperties.accessTokenTtl().toSeconds(),
+                userMapper.toResponse(user)
+        );
+        return new AuthTokensResult(response, newRawRefreshToken);
+    }
+
     private void issueVerificationToken(User user) {
         Instant now = clock.instant();
         verificationTokenRepository.invalidateActiveTokens(
@@ -164,5 +257,21 @@ public class AuthServiceImpl implements AuthService {
         verificationTokenRepository.save(token);
 
         outboxWriter.writeVerificationRequested(user, rawToken);
+    }
+
+    private String issueRefreshToken(User user, UUID familyId) {
+        Instant now = clock.instant();
+        String rawToken = secureTokenGenerator.generate();
+        String tokenHash = tokenHasher.hash(rawToken);
+
+        RefreshToken refreshToken = new RefreshToken();
+        refreshToken.setUser(user);
+        refreshToken.setTokenHash(tokenHash);
+        refreshToken.setFamilyId(familyId);
+        refreshToken.setExpiresAt(now.plus(jwtProperties.refreshTokenTtl()));
+        refreshToken.setCreatedAt(now);
+        refreshTokenRepository.save(refreshToken);
+
+        return rawToken;
     }
 }
