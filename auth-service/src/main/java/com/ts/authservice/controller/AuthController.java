@@ -1,6 +1,7 @@
 package com.ts.authservice.controller;
 
 import com.ts.authservice.config.JwtProperties;
+import com.ts.authservice.config.OpenApiConfig;
 import com.ts.authservice.dto.request.LoginRequest;
 import com.ts.authservice.dto.request.RegisterRequest;
 import com.ts.authservice.dto.request.ResendVerificationRequest;
@@ -9,6 +10,9 @@ import com.ts.authservice.dto.response.AuthTokensResult;
 import com.ts.authservice.dto.response.LoginResponse;
 import com.ts.authservice.dto.response.MessageResponse;
 import com.ts.authservice.service.AuthService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
@@ -27,6 +31,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/v1/auth")
 @RequiredArgsConstructor
+@Tag(name = "Auth", description = "Registration, email verification, login, token refresh, and logout")
 public class AuthController {
 
     private static final String REFRESH_COOKIE_NAME = "refresh_token";
@@ -34,22 +39,26 @@ public class AuthController {
     private final AuthService authService;
     private final JwtProperties jwtProperties;
 
+    @Operation(summary = "Register a new user")
     @PostMapping("/register")
     public ResponseEntity<MessageResponse> register(@Valid @RequestBody RegisterRequest request) {
         return ResponseEntity.accepted().body(authService.register(request));
     }
 
+    @Operation(summary = "Verify email address")
     @PostMapping("/verify-email")
     public ResponseEntity<MessageResponse> verifyEmail(@Valid @RequestBody VerifyEmailRequest request) {
         return ResponseEntity.ok(authService.verifyEmail(request));
     }
 
+    @Operation(summary = "Resend verification email")
     @PostMapping("/resend-verification")
     public ResponseEntity<MessageResponse> resendVerification(
             @Valid @RequestBody ResendVerificationRequest request) {
         return ResponseEntity.accepted().body(authService.resendVerification(request));
     }
 
+    @Operation(summary = "Log in and issue tokens")
     @PostMapping("/login")
     public ResponseEntity<LoginResponse> login(@Valid @RequestBody LoginRequest request) {
         AuthTokensResult result = authService.login(request);
@@ -58,6 +67,7 @@ public class AuthController {
                 .body(result.response());
     }
 
+    @Operation(summary = "Refresh access token")
     @PostMapping("/refresh")
     public ResponseEntity<LoginResponse> refresh(
             @CookieValue(name = REFRESH_COOKIE_NAME, required = false) String refreshToken) {
@@ -67,6 +77,8 @@ public class AuthController {
                 .body(result.response());
     }
 
+    @Operation(summary = "Log out current session")
+    @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH_SCHEME)
     @PostMapping("/logout")
     public ResponseEntity<Void> logout(
             @AuthenticationPrincipal Jwt jwt,
@@ -82,6 +94,8 @@ public class AuthController {
                 .build();
     }
 
+    @Operation(summary = "Log out from all sessions")
+    @SecurityRequirement(name = OpenApiConfig.BEARER_AUTH_SCHEME)
     @PostMapping("/logout-all")
     public ResponseEntity<Void> logoutAll(@AuthenticationPrincipal Jwt jwt) {
         authService.logoutAll(UUID.fromString(jwt.getSubject()));

@@ -1,0 +1,9 @@
+spring:
+  task:
+    scheduling:
+      enabled: false
+
+app:
+  admin:
+    email: ""
+    password: ""
